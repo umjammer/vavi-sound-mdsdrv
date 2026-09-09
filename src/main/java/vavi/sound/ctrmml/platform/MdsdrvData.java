@@ -9,7 +9,6 @@ package vavi.sound.ctrmml.platform;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
@@ -566,7 +565,7 @@ public class MdsdrvData {
 
     /** {@code stringf("%f>%f:%d", ...)} */
     private static String fmt(double from, double to, int rate) {
-        return String.format(Locale.ROOT, "%f>%f:%d", from, to, rate);
+        return "%f>%f:%d".formatted(from, to, rate);
     }
 
     /**

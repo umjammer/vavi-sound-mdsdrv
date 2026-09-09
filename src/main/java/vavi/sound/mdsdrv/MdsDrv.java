@@ -1267,7 +1267,7 @@ public class MdsDrv {
 
             // 80: Rest (alternate) - uses previous rest time
             if (cmd == 0x80) {
-                logger.log(Level.DEBUG, String.format("CMD 80: RestTime=%d NoteTime=%d", twork.t_rest_time, twork.t_note_time));
+                logger.log(Level.DEBUG, "CMD 80: RestTime=%d NoteTime=%d".formatted(twork.t_rest_time, twork.t_note_time));
                 if (twork.t_rest_time == 0 && twork.t_note_time != 0) {
                      // Fallback: If rest time is 0, use note time (Robustness for passport.mds)
                      twork.t_rest_time = twork.t_note_time;
@@ -3102,7 +3102,7 @@ public class MdsDrv {
         int dataPtr = 0; // Start at 0
 
         StringBuilder envLog = new StringBuilder();
-        envLog.append(String.format("FM INS CH%d part%d idx=%d: ", ch, part, insIdx));
+        envLog.append("FM INS CH%d part%d idx=%d: ".formatted(ch, part, insIdx));
 
         for (int r = 0; r < 6; r++) {
             int regBase = regBases[r];
@@ -3132,17 +3132,17 @@ public class MdsDrv {
         envLog.append("AR=");
         for (int op = 0; op < 4; op++) {
             if (op > 0) envLog.append(",");
-            envLog.append(String.format("%02X", insData.read8(4 + op) & 0x1f));
+            envLog.append("%02X".formatted(insData.read8(4 + op) & 0x1f));
         }
         envLog.append(" DR=");
         for (int op = 0; op < 4; op++) {
             if (op > 0) envLog.append(",");
-            envLog.append(String.format("%02X", insData.read8(8 + op) & 0x1f));
+            envLog.append("%02X".formatted(insData.read8(8 + op) & 0x1f));
         }
         envLog.append(" SR=");
         for (int op = 0; op < 4; op++) {
             if (op > 0) envLog.append(",");
-            envLog.append(String.format("%02X", insData.read8(12 + op) & 0x1f));
+            envLog.append("%02X".formatted(insData.read8(12 + op) & 0x1f));
         }
         envLog.append(" SL/RR=");
         for (int op = 0; op < 4; op++) {
@@ -3150,12 +3150,12 @@ public class MdsDrv {
             int slrr = insData.read8(16 + op) & 0xff;
             int sl = (slrr >> 4) & 0x0f;
             int rr = slrr & 0x0f;
-            envLog.append(String.format("%X/%X", sl, rr));
+            envLog.append("%X/%X".formatted(sl, rr));
         }
         envLog.append(" TL=");
         for (int op = 0; op < 4; op++) {
             if (op > 0) envLog.append(",");
-            envLog.append(String.format("%02X", insData.read8(24 + op) & 0x7f));
+            envLog.append("%02X".formatted(insData.read8(24 + op) & 0x7f));
         }
         logger.log(Level.TRACE, envLog.toString());
 
@@ -3465,8 +3465,8 @@ public class MdsDrv {
                             }
                             a0.globInstruments.put(globIndex, data);
                             // Debug dump first 30 bytes
-                            StringBuilder sb = new StringBuilder(String.format("Glob %d @ offset 0x%04X stored: ", globIndex, lp + 12));
-                            for (int i=0; i<Math.min(30, data.length); i++) sb.append(String.format("%02X ", data[i] & 0xff));
+                            StringBuilder sb = new StringBuilder("Glob %d @ offset 0x%04X stored: ".formatted(globIndex, lp + 12));
+                            for (int i=0; i<Math.min(30, data.length); i++) sb.append("%02X ".formatted(data[i] & 0xff));
                             logger.log(Level.DEBUG, sb.toString());
                         }
                         // "pcmh" = 0x70 0x63 0x6D 0x68

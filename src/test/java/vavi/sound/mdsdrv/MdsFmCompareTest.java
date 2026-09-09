@@ -33,7 +33,7 @@ public class MdsFmCompareTest {
 
         @Override
         public String toString() {
-            return String.format("%02X, %02X, %02X", port, addr, data);
+            return "%02X, %02X, %02X".formatted(port, addr, data);
         }
 
         @Override
