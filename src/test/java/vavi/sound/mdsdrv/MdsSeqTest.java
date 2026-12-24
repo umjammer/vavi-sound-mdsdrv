@@ -97,25 +97,18 @@ class MdsSeqTest {
         asm.dw(7); // 7 sounds defined
 
         // sdtop:
-        // MdsDrv (Standard Mode) expects:
-        // Offset 0-3: (4 bytes) header/pcm etc.
-        // Offset 4: Ptr 0 (16-bit)
-        // Offset 6: Ptr 1 (16-bit) - BGM 1
-        // ...
+        // 32-bit offsets, entry 0 is the PCM table, entry N is sound N
         asm.label("sdtop");
         asm.dl_ref_diff("pcm_tab", "sdtop"); // 4 bytes (Offset 0-3)
 
         // Sound Table
-        // Offset 4: BGM 0 (Dummy)
-        asm.dw(0); 
-        // Offset 6: BGM 1
-        asm.dw_ref_diff("bgm01", "sdtop"); // BGM 1
-        asm.dw_ref_diff("bgm02", "sdtop"); // BGM 2
-        asm.dw_ref_diff("bgm03", "sdtop"); // ...
-        asm.dw_ref_diff("bgm04", "sdtop");
-        asm.dw_ref_diff("bgm05", "sdtop");
-        asm.dw_ref_diff("bgm06", "sdtop");
-        asm.dw_ref_diff("bgm07", "sdtop");
+        asm.dl_ref_diff("bgm01", "sdtop"); // BGM 1
+        asm.dl_ref_diff("bgm02", "sdtop"); // BGM 2
+        asm.dl_ref_diff("bgm03", "sdtop"); // ...
+        asm.dl_ref_diff("bgm04", "sdtop");
+        asm.dl_ref_diff("bgm05", "sdtop");
+        asm.dl_ref_diff("bgm06", "sdtop");
+        asm.dl_ref_diff("bgm07", "sdtop");
         
         // SD_FM_00
         asm.label("SD_FM_00");
@@ -208,7 +201,7 @@ class MdsSeqTest {
         
         asm.label("bgm03_P0");
         asm.db(lp, cn4, l8, dn4);
-        asm.db(lpb); asm.db_ref_diff("bgm03_P0a", "bgm03_P0a"); asm.db(en4, fn4, lpf, 2); 
+        asm.db(lpb); asm.db_ref_diff("bgm03_P0a", "bgm03_P0b"); asm.label("bgm03_P0b"); asm.db(en4, fn4, lpf, 2); 
         
         asm.label("bgm03_P0a");
         asm.db(finish);
