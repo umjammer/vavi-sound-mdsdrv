@@ -40,6 +40,9 @@ public class MdsDriver extends MdsDrv implements IDriver {
 
     private static final Logger logger = getLogger(MdsDriver.class.getName());
 
+    /** the request slot of the BGM, the others are for sound effects */
+    private static final int BGM_SLOT = RCOUNT - 1;
+
     private WorkArea workArea;
     private MdsPcm mdsPcm;
 
@@ -66,19 +69,13 @@ logger.log(Level.DEBUG, "MdsDriver init: writeOPNA and writePSG set: " + this.wr
             data[i] = (byte) srcBuf[i].dat;
         }
 
-        // Parse RIFF MDS data using shared utility
-        RiffMdsParser.ParseResult parsed = RiffMdsParser.parse(data);
-        byte[] seqData = parsed.seqData;
-        byte[] pcmData = parsed.pcmData;
-
         Memory memory = new ByteArrayMemory(data, 0);
         this.workArea = new WorkArea();
-        this.mdsPcm = new MdsPcm(this.z80RamBuffer, 44100); // Default rate, updated in startRendering?
-        
+        this.mdsPcm = new MdsPcm(this.z80RamBuffer, sampleRate);
+
         if (writeOPNA != null) this.mdsPcm.setFmCallback(writeOPNA);
 
-        Memory pcmMemory = pcmData != null ? new ByteArrayMemory(pcmData) : null;
-        int result = this.mds_init(workArea, memory, pcmMemory);
+        int result = this.mds_init(workArea, memory, null); // a .mds brings its own PCM data
         if (result != 0) {
             logger.log(Level.ERROR, "MdsDrv init failed: " + result);
         } else {
@@ -94,19 +91,14 @@ logger.log(Level.DEBUG, "MdsDriver init: writeOPNA and writePSG set: " + this.wr
         if (workArea != null) {
             logger.log(Level.DEBUG, "startMusic: " + musicNumber);
             started = false;
-            // Request 0 is BGM.
-            // mds_request handles setting rf_active (bit 15) and rf_stop (bit 14).
-            // Command is passed in d0 (musicNumber).
-            mds_request(workArea, musicNumber + 1, 0);
+            mds_request(workArea, musicNumber + 1, BGM_SLOT);
         }
     }
 
     @Override
     public void stopMusic() {
         if (workArea != null) {
-             // Request 0 is BGM.
-             // Command 0 with rf_stop (set by mds_request) should stop the track.
-             mds_request(workArea, 0, 0);
+            mds_request(workArea, 0, BGM_SLOT);
         }
     }
 
@@ -133,6 +125,7 @@ logger.log(Level.DEBUG, "MdsDriver init: writeOPNA and writePSG set: " + this.wr
         // For now, ignore.
     }
 
+    private int sampleRate = 44100;
     private double samplesPerFrame = 735.0; // Default 44100 / 60
     private double sampleCounter = 0.0;
 
@@ -140,6 +133,8 @@ logger.log(Level.DEBUG, "MdsDriver init: writeOPNA and writePSG set: " + this.wr
     @SafeVarargs
     public final void startRendering(int renderingFreq, Tuple<String, Integer>... chipMasterClocks) {
         if (renderingFreq <= 0) renderingFreq = 44100;
+        this.sampleRate = renderingFreq;
+        if (mdsPcm != null) mdsPcm.setSampleRate(renderingFreq);
         this.samplesPerFrame = (double) renderingFreq / 60.0; // Target 60Hz update rate
         this.sampleCounter = 0.0;
 logger.log(Level.DEBUG, "startRendering: freq=%d samplesPerFrame=%.2f".formatted(renderingFreq, samplesPerFrame));
@@ -164,8 +159,9 @@ logger.log(Level.DEBUG, "startRendering: freq=%d samplesPerFrame=%.2f".formatted
 
     @Override
     public void fadeOut() {
-        mds_command(workArea, 0x0A, 0, 0);
-    } // 0x0A = Fade
+        // speed 3, to silence (7f), then stop the song (80)
+        if (workArea != null) mds_command(workArea, 0x0a, (3 << 8) | 0x80 | 0x7f, 0);
+    }
 
     @Override
     public Map<String, Object> getWork() {
@@ -198,6 +194,9 @@ logger.log(Level.DEBUG, "startRendering: freq=%d samplesPerFrame=%.2f".formatted
                 return 1;
             }
         }
+
+        // restarted: the old song is already off, the new one starts with the next update
+        if (isPending(workArea, BGM_SLOT)) return 1;
 
         return started ? 0 : 1;
     }
@@ -302,7 +301,7 @@ logger.log(Level.DEBUG, "startRendering: freq=%d samplesPerFrame=%.2f".formatted
             @Override public void write8(int addr, int data) {
                 if (addr == 0xC00011) {
 //logger.log(Level.TRACE, "PSG: %02x".formatted(data));
-                    writePSG.accept(new ChipDatum(0, 0, data)); // Port 0 assumed for PSG single port
+                    if (writePSG != null) writePSG.accept(new ChipDatum(0, 0, data)); // Port 0 assumed for PSG single port
                 }
                 else wrapped.write8(addr, data);
             }

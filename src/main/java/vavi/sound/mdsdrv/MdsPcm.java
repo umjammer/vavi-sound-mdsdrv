@@ -1,201 +1,191 @@
 package vavi.sound.mdsdrv;
 
-import java.lang.System.Logger;
-
 import java.util.function.Consumer;
 
 import musicDriverInterface.ChipDatum;
 
-import static java.lang.System.getLogger;
 
 /**
  * MdsPcm - Emulates mdssub.z80 PCM mixing logic.
+ * <p>
+ * Like the original this mixes a buffer (32 samples from 2 channels, or 30 samples from 3
+ * channels) at a time, and picks up requests of the 68000 side ({@link MdsDrv}) from the Z80 RAM
+ * between two buffers. What is left out is the buffering ahead that hides DMA waits.
  */
 public class MdsPcm {
 
-    @SuppressWarnings("unused")
-    private static final Logger logger = getLogger(MdsPcm.class.getName());
-
     private final byte[] z80Ram;
-    
+
     // Z80 RAM offsets (from mdssub.inc)
+    private static final int Z_MODE_CHANGE = 0x0e02;
+    private static final int Z_KEY_ON = 0x0e03;
+    private static final int Z_MODE = 0x0e05;
     private static final int Z_PCM1 = 0x0e08;
-    // private static final int Z_PCM2 = 0x0e08 + 8; // Unused
-    // private static final int Z_PCM3 = 0x0e08 + 16; // Unused
-    
+
     // Offsets within Z_PCM struct
     private static final int ZP_KEY_ON = 0;
     private static final int ZP_VOL = 1;
     private static final int ZP_PITCH = 2;
     private static final int ZP_BANK = 3;
     private static final int ZP_ADDR = 4;
+    private static final int ZP_COUNT = 6;
 
-    // Internal state for playback
+    /** output rate of the mixing modes (2 and 3 channels) */
+    private static final double RATE_2CH = 17500;
+    private static final double RATE_3CH = 13300;
+
+    /** pitch_update_fill/mix: whether to advance to the next byte after each of 8 output samples */
+    private static final int[][] pitch_update = {
+            {0, 0, 0, 0, 0, 0, 0, 1},
+            {0, 0, 0, 1, 0, 0, 0, 1},
+            {0, 0, 1, 0, 0, 1, 0, 1},
+            {0, 1, 0, 1, 0, 1, 0, 1},
+            {0, 1, 0, 1, 0, 1, 1, 1},
+            {0, 1, 1, 1, 0, 1, 1, 1},
+            {0, 1, 1, 1, 1, 1, 1, 1},
+            {1, 1, 1, 1, 1, 1, 1, 1},
+    };
+
+    /** Internal state for playback */
     private static class ChannelState {
         boolean active;
-        int pcmAddr; // current offset in bank (0-7FFF)
-        int bank;
-        int pitch;
-        int stepsRemaining; 
-        int subAccumulator; // DDA accumulator (was pitIndex)
+        /** position in the PCM data */
+        int position;
+        /** 1-8 */
+        int pitch = 1;
+        /** high byte 1: end */
+        int count;
     }
 
-    private final ChannelState[] channels = new ChannelState[3];
+    private final ChannelState[] channels = {new ChannelState(), new ChannelState(), new ChannelState()};
+
+    private final int[] buffer = new int[32];
+    private int bufferSize;
+    private int bufferPos;
+    /** no channel is playing, the DAC is off so that FM6 can be heard */
+    private boolean idle;
+
     private double accumulator = 0;
-    private double hostSampleRate = 44100.0;
+    private double hostSampleRate;
 
     private Consumer<ChipDatum> fmCallback;
 
     public MdsPcm(byte[] z80Ram, int sampleRate) {
         this.z80Ram = z80Ram;
-        for (int i = 0; i < 3; i++) {
-            channels[i] = new ChannelState();
-        }
         this.hostSampleRate = sampleRate;
     }
-    
+
     public void setFmCallback(Consumer<ChipDatum> callback) {
         this.fmCallback = callback;
     }
 
+    /** @param sampleRate how many times a second {@link #update} is called */
+    public void setSampleRate(int sampleRate) {
+        this.hostSampleRate = sampleRate;
+    }
+
+    private void write(int reg, int data) {
+        if (fmCallback != null) {
+            fmCallback.accept(new ChipDatum(0, reg, data));
+        }
+    }
+
+    /** Advances the time by one host sample. */
     public void update(Memory pcmPtr) {
-        int mode = z80Ram[0x0e05] & 0xFF; // z_mode
-
-        double targetRate = 0;
-        if (mode == 2) targetRate = 18000.0; // Approx 2xPCM
-        else if (mode == 3) targetRate = 13500.0; // Approx 3xPCM
-        else return;
-
-        accumulator += targetRate / hostSampleRate;
-        
+        accumulator += (z80Ram[Z_MODE] == 3 ? RATE_3CH : RATE_2CH) / hostSampleRate;
         while (accumulator >= 1.0) {
             accumulator -= 1.0;
-            // Generate 1 sample
-            int mixedSample = 0;
-            boolean hasSample = false;
-
-            // PCM 1
-            int sample1 = processChannel(0, pcmPtr, mode);
-            if (sample1 != -999) {
-                mixedSample += sample1;
-                hasSample = true;
+            if (bufferPos >= bufferSize) {
+                bufferPos = 0;
+                bufferSize = mix(pcmPtr);
             }
-
-            // PCM 2
-            int sample2 = processChannel(1, pcmPtr, mode);
-            if (sample2 != -999) {
-                if (hasSample) mixedSample += sample2;
-                else { mixedSample = sample2; hasSample = true; }
-            }
-            
-            // PCM 3
-            if (mode == 3) {
-                int sample3 = processChannel(2, pcmPtr, mode);
-                if (sample3 != -999) {
-                    if (hasSample) mixedSample += sample3;
-                    else { mixedSample = sample3; hasSample = true; }
-                }
-            }
-
-            if (hasSample) {
-                if (mixedSample > 127) mixedSample = 127; 
-                if (mixedSample < -128) mixedSample = -128;
-                
-                if (mixedSample < -128) mixedSample = -128;
-                
-                // logger.log(Level.TRAE, "PCM Sample: " + mixedSample);
-
-                if (fmCallback != null) {
-                    // Convert signed (-128..127) to unsigned (0..255) for YM2612 DAC
-                    // YM2612.java does (data - 0x80), so we must provide data where 0x80 is center.
-                    fmCallback.accept(new ChipDatum(0, 0x2a, (mixedSample + 128) & 0xff));
-                }
+            if (bufferPos < bufferSize) {
+                // the YM2612 DAC takes unsigned data
+                write(0x2a, (buffer[bufferPos++] + 0x80) & 0xff);
             }
         }
     }
-    
-    private int processChannel(int chIdx, Memory pcmPtr, int mode) {
-        int zOffset = Z_PCM1 + (chIdx * 8);
-        
-        int keyOn = z80Ram[zOffset + ZP_KEY_ON] & 0xFF;
-        if (keyOn == 0 && !channels[chIdx].active) return -999; 
-        
-        if (keyOn != 0) {
-            ChannelState ch = channels[chIdx];
-            ch.bank = z80Ram[zOffset + ZP_BANK] & 0xFF; 
-            int addrL = z80Ram[zOffset + ZP_ADDR] & 0xFF;
-            int addrH = z80Ram[zOffset + ZP_ADDR + 1] & 0xFF;
-            ch.pcmAddr = (addrH << 8) | addrL;
-            int pitch = z80Ram[zOffset + ZP_PITCH] & 0xFF;
-            if (pitch != 0) ch.pitch = pitch;
-            
 
+    /** Main loop, one turn. @return number of samples mixed */
+    private int mix(Memory pcmPtr) {
+        int mode = z80Ram[Z_MODE];
+        if (z80Ram[Z_MODE_CHANGE] != 0) {
+            z80Ram[Z_MODE_CHANGE] = 0;
+            for (ChannelState ch : channels) ch.active = false;
+        }
+        int channelCount = mode == 2 || mode == 3 ? mode : 0;
 
-            z80Ram[zOffset + ZP_KEY_ON] = 0;
-            ch.subAccumulator = 0;
-            ch.active = true;
-             ch.subAccumulator = 0;
-            ch.active = true;
-             int cntL = z80Ram[zOffset + 6] & 0xFF;
-             int cntH = z80Ram[zOffset + 7] & 0xFF;
-             int rawCount = (cntH << 8) | cntL;
-             
-             // rawCount is Z80 Ticks (Loops).
-             ch.stepsRemaining = rawCount;
+        z80Ram[Z_KEY_ON] = 0;
+        boolean playing = false;
+        for (int i = 0; i < channels.length; i++) {
+            int z = Z_PCM1 + i * 8;
+            ChannelState ch = channels[i];
+            if (i >= channelCount) {
+                if (channelCount == 0) z80Ram[z + ZP_KEY_ON] = 0;
+                ch.active = false;
+                continue;
+            }
+            if (z80Ram[z + ZP_KEY_ON] != 0) {
+                z80Ram[z + ZP_KEY_ON] = 0;
+                keyOn(ch, z);
+            }
+            if (z80Ram[z + ZP_VOL] < 0) ch.active = false; // key off
+            playing |= ch.active;
         }
 
-        ChannelState ch = channels[chIdx];
-        if (!ch.active) return -999;
-        
-        int vol = z80Ram[zOffset + ZP_VOL] & 0xFF;
-        if ((vol & 0x80) != 0) {
-            z80Ram[zOffset + ZP_KEY_ON] = 0;
-            ch.active = false;
-            return -999;
+        if (!playing) {
+            if (!idle) {
+                idle = true;
+                write(0x2a, 0x80); // silence dac
+                write(0x2b, 0x00); // disable dac
+            }
+            return 0;
         }
-        
-        // Pitch processing using DDA
-        // Pitch Index corresponds to ~4kHz steps (1=4k, 2=8k, 4=16k etc.)
-        int targetHz = ch.pitch * 4000;
-        if (targetHz == 0) targetHz = 4000; // Safeguard
-        
-        // Z80 Driver Loop Rate (Approximate)
-        double z80Rate = (mode == 3) ? 13500.0 : 18000.0;
-        
-        // rate (fixed point 12.4) = (TargetHz / Z80Hz) * 16
-        int rate = (int) ((targetHz * 16.0) / z80Rate);
-        if (rate == 0) rate = 1; // Minimum speed
+        if (idle) {
+            idle = false;
+            write(0x2b, 0x80); // enable dac
+        }
 
-        int currentSample = 0;
-        
-        // Single step per update (1 output sample)
-        ch.subAccumulator += rate; // DDA accumulation
-        int step = ch.subAccumulator >> 4;
-        ch.subAccumulator &= 0x0F;
-            
-        ch.pcmAddr += step;
-            
-            while (ch.pcmAddr >= 0x10000) { 
-                ch.pcmAddr -= 0x8000;
-                ch.bank++;
-            }
+        int size = mode == 3 ? 30 : 32;
+        for (int i = 0; i < size; i++) buffer[i] = 0;
+        // the 3rd channel is mixed first, which matters for the saturation only
+        if (mode == 3) mixChannel(2, true, pcmPtr);
+        mixChannel(0, mode == 3, pcmPtr);
+        mixChannel(1, mode == 3, pcmPtr);
+        return size;
+    }
 
-            if (pcmPtr != null) {
-                int globalOffset = (ch.bank * 0x8000) + (ch.pcmAddr & 0x7FFF);
-                currentSample = pcmPtr.read8(globalOffset) & 0xFF;
-            }
-            
-            // Decrement duration steps (Ticks), not bytes
-            ch.stepsRemaining--;
-            if (ch.stepsRemaining <= 0) {
-                 ch.active = false;
-                 return -999;
-            }
+    private void keyOn(ChannelState ch, int z) {
+        int addr = (z80Ram[z + ZP_ADDR] & 0xff) | (z80Ram[z + ZP_ADDR + 1] & 0x7f) << 8;
+        ch.position = (z80Ram[z + ZP_BANK] & 0xff) * 0x8000 + addr;
+        int pitch = z80Ram[z + ZP_PITCH];
+        if (pitch >= 1 && pitch <= pitch_update.length) ch.pitch = pitch;
+        ch.count = (z80Ram[z + ZP_COUNT] & 0xff) | (z80Ram[z + ZP_COUNT + 1] & 0xff) << 8;
+        ch.active = true;
+    }
 
-        
-        int finalVolAddr = (vol << 8) | currentSample; 
-        byte ret = z80Ram[finalVolAddr];
-        
-        return ret;
+    private void mixChannel(int index, boolean mode3, Memory pcmPtr) {
+        ChannelState ch = channels[index];
+        if (!ch.active) return;
+
+        int volume = (z80Ram[Z_PCM1 + index * 8 + ZP_VOL] & 0xff) << 8; // page of the volume table
+        int[] advance = pitch_update[ch.pitch - 1];
+        int p = 0;
+        for (int loop = mode3 ? 5 : 4; loop > 0; loop--) {
+            for (int i = 0; i < 8; i++) {
+                // mode 3 outputs only 6 samples for the 8 steps, 0 and 4 are left out
+                if (mode3 && (i & 3) == 0) continue;
+                int sample = pcmPtr != null ? pcmPtr.read8(ch.position) & 0xff : 0x80;
+                buffer[p] = Math.clamp(buffer[p] + z80Ram[volume | sample], -128, 127);
+                p++;
+                ch.position += advance[i];
+                // channel 1 and 2 still skip the bytes of those to keep the pitch, channel 3
+                // has no time for that
+                if (mode3 && index != 2 && (i & 3) == 3) ch.position += advance[i - 3];
+            }
+        }
+
+        ch.count--;
+        if (ch.count >> 8 <= 1) ch.active = false;
     }
 }
